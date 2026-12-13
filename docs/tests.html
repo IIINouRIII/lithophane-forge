@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lithophane Forge — tests</title>
+<style>
+  body { margin: 0; padding: 32px 20px 60px; background: #0c0f14; color: #ece9e2; font: 15px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+  .wrap { max-width: 920px; margin: 0 auto; }
+  h1 { font: 700 24px/1.2 Inter, system-ui, sans-serif; letter-spacing: -.02em; margin: 0 0 4px; }
+  p { color: #9da8b5; margin: 0 0 22px; }
+  #summary { padding: 12px 16px; border: 1px solid #26303c; border-radius: 10px; margin-bottom: 18px; font-weight: 700; }
+  #summary.ok { color: #4ade9c; border-color: #4ade9c; }
+  #summary.bad { color: #ff8a80; border-color: #ff8a80; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 7px 10px; border-bottom: 1px solid #1a2129; display: flex; gap: 10px; }
+  li b { width: 22px; flex: none; }
+  li.ok b { color: #4ade9c; }
+  li.bad b { color: #ff8a80; }
+  li span { color: #c9c4ba; }
+  .note { margin-top: 24px; color: #6d7a88; font-size: 13px; }
+  iframe { width: 1200px; height: 900px; border: 0; position: absolute; left: -2200px; top: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Lithophane Forge tests</h1>
+  <p>Mesh math, STL bytes and a real page load. Serve the folder over http and open this page.</p>
+  <div id="summary">Running…</div>
+  <ul id="list"></ul>
+  <div class="note">Core: app.js. Page: index.html?sample=1 in an iframe.</div>
+  <iframe id="frame" title="page under test"></iframe>
+</div>
+<script src="app.js"></script>
+<script>
+(function () {
+  'use strict';
+  var L = globalThis.LithophaneForge;
+  var list = document.getElementById('list');
+  var summary = document.getElementById('summary');
+  var results = [];
+
+  function check(name, fn) {
+    try {
+      fn();
+      results.push({ name: name, ok: true });
+    } catch (err) {
+      results.push({ name: name, ok: false, error: err.message });
+    }
+  }
+  function eq(a, b, label) {
+    if (a !== b) throw new Error((label || 'value') + ': ' + a + ' !== ' + b);
+  }
+  function near(a, b, tol, label) {
+    if (Math.abs(a - b) > tol) throw new Error((label || 'value') + ': ' + a + ' is not near ' + b);
+  }
+  function ok(v, label) {
+    if (!v) throw new Error(label || 'not true');
+  }
+
+  check('luminance uses the Rec.709 weights', function () {
+    near(L.luminance(255, 255, 255), 1, 1e-9);
+    near(L.luminance(255, 0, 0), 0.2126, 1e-9);
+    near(L.luminance(0, 255, 0), 0.7152, 1e-9);
+  });
+
+  check('bright pixels become thin by default', function () {
+    var rgba = new Uint8ClampedArray([0, 0, 0, 255, 255, 255, 255, 255]);
+    var g = L.imageToGray(rgba, 2, 1, {});
+    near(g[0], 1, 1e-9);
+    near(g[1], 0, 1e-9);
+  });
+
+  check('a flat field builds a closed mesh', function () {
+    var field = L.buildHeightField(new Float32Array(40 * 40).fill(0.5), 40, 40, {
+      widthMm: 50, minMm: 0.6, maxMm: 3.2, frameMm: 2, resolution: 41
+    });
+    var mesh = L.buildMesh(field);
+    ok(mesh.triangles > 1000);
+    var edges = L.edgeReport(mesh);
+    eq(edges.openEdges, 0);
+    eq(edges.nonManifoldEdges, 0);
+  });
+
+  check('a flat slab has the analytical volume', function () {
+    var field = {
+      values: new Float32Array(5 * 4).fill(2),
+      nx: 5, ny: 4, widthMm: 4, heightMm: 3,
+      cellMm: 1, minMm: 2, maxMm: 2,
+      frameCells: 0, interiorCols: 5, interiorRows: 4
+    };
+    var stats = L.meshStats(L.buildMesh(field));
+    near(stats.volumeMm3, 24, 1e-4);
+    near(stats.areaMm2, 52, 1e-4);
+  });
+
+  check('the frame is at max thickness', function () {
+    var field = L.buildHeightField(new Float32Array(50 * 50), 50, 50, {
+      widthMm: 40, minMm: 0.6, maxMm: 3.2, frameMm: 4, resolution: 41
+    });
+    near(field.values[0], 3.2, 1e-6);
+    near(field.values[20 * field.nx + 20], 0.6, 1e-6);
+  });
+
+  check('binary STL size matches triangle count', function () {
+    var field = L.buildHeightField(new Float32Array(30 * 30).fill(0.4), 30, 30, {
+      widthMm: 30, frameMm: 0, resolution: 31
+    });
+    var mesh = L.buildMesh(field);
+    var buf = L.binaryStl(mesh, 'test');
+    eq(buf.byteLength, 84 + mesh.triangles * 50);
+    eq(L.readBinaryStl(buf).triangles, mesh.triangles);
+  });
+
+  check('the sample image is on disk', function () {
+    var xhr = new XMLHttpRequest();
+    xhr.open('HEAD', 'sample.jpg', false);
+    xhr.send(null);
+    ok(xhr.status === 200, 'sample.jpg status ' + xhr.status);
+  });
+
+  function buildNameForWidth(doc) {
+    return doc.getElementById('sizeValue').textContent;
+  }
+
+  function runDomChecks() {
+    return new Promise(function (resolve) {
+      var frame = document.getElementById('frame');
+      var started = Date.now();
+      var stage = 0;
+      frame.src = 'index.html?sample=1';
+      function poll() {
+        var doc;
+        try { doc = frame.contentDocument; } catch (err) { doc = null; }
+        if (doc && doc.getElementById('triValue')) {
+          var tri = doc.getElementById('triValue').textContent;
+          if (stage === 0 && tri && tri !== '—') {
+            try {
+              check('the page builds the sample mesh', function () {
+                ok(Number(tri.replace(/,/g, '')) > 100000, 'triangles');
+                eq(doc.getElementById('viewSize').textContent, '80 × 80 mm');
+                ok(!doc.getElementById('stlBtn').disabled, 'STL button');
+              });
+            } catch (err) {
+              results.push({ name: 'the page builds the sample mesh', ok: false, error: err.message });
+            }
+            stage = 1;
+            setTimeout(poll, 700);
+            return;
+          }
+          if (stage === 1) {
+            try {
+              check('the preview renderer paints the object', function () {
+                var view = doc.getElementById('view');
+                ok(view.width > 200 && view.height > 200, 'canvas size');
+                var ctx = view.getContext('2d');
+                var data = ctx.getImageData(Math.floor(view.width / 2), Math.floor(view.height / 2), 1, 1).data;
+                ok(data[0] > 90 && data[1] > 80 && data[2] > 60, 'center pixel ' + data.join(','));
+              });
+            } catch (err) {
+              results.push({ name: 'the preview renderer paints the object', ok: false, error: err.message });
+            }
+            stage = 2;
+            var slider = doc.getElementById('width');
+            slider.value = '100';
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            setTimeout(poll, 1400);
+            return;
+          }
+          if (stage === 2) {
+            try {
+              check('a width change rebuilds the mesh', function () {
+                eq(buildNameForWidth(doc), '100.0 × 100.0 mm');
+              });
+            } catch (err) {
+              results.push({ name: 'a width change rebuilds the mesh', ok: false, error: err.message });
+            }
+            resolve(true);
+            return;
+          }
+        }
+        if (Date.now() - started > 20000) {
+          results.push({ name: 'the page builds the sample mesh', ok: false, error: 'timed out waiting for the page' });
+          resolve(false);
+          return;
+        }
+        setTimeout(poll, 120);
+      }
+      poll();
+    });
+  }
+
+  runDomChecks().then(function () {
+    results.forEach(function (r) {
+      var li = document.createElement('li');
+      li.className = r.ok ? 'ok' : 'bad';
+      var mark = document.createElement('b');
+      mark.textContent = r.ok ? '✔' : '✖';
+      var text = document.createElement('span');
+      text.textContent = r.name + (r.ok ? '' : ' — ' + r.error);
+      li.appendChild(mark);
+      li.appendChild(text);
+      list.appendChild(li);
+    });
+    var failed = results.filter(function (r) { return !r.ok; }).length;
+    summary.className = failed ? 'bad' : 'ok';
+    summary.textContent = failed ? failed + ' failed of ' + results.length : 'All ' + results.length + ' checks passed';
+  });
+})();
+</script>
+</body>
+</html>

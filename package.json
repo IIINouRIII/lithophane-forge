@@ -1,0 +1,11 @@
+{
+  "name": "lithophane-forge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Turn a photo into a printable lithophane STL in the browser.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/app.test.mjs"
+  },
+  "license": "MIT"
+}
